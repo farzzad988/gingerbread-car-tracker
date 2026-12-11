@@ -65,7 +65,7 @@ public final class SmsFormatter {
     }
 
     public static String formatStopConfirmation() {
-        return "Tracking stopped";
+        return "Auto tracking stopped";
     }
 
     public static String formatLowBatteryAlert(

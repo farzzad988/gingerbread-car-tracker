@@ -6,9 +6,12 @@ import android.content.Context;
 import android.content.Intent;
 import android.util.Log;
 
+import java.util.List;
+
 /**
  * Schedules and cancels exact periodic tracking alarms via AlarmManager.RTC_WAKEUP.
- * On Android 2.3 (API 9-10), setRepeating() delivers exact wakeups that survive deep CPU sleep.
+ * Persists the requesting authorized number as the active periodic recipient so scheduled
+ * fixes survive CPU sleep and device reboots.
  */
 public final class AlarmScheduler {
 
@@ -17,11 +20,17 @@ public final class AlarmScheduler {
     private AlarmScheduler() {
     }
 
-    public static void schedulePeriodic(Context context, int intervalMinutes) {
+    public static void schedulePeriodic(Context context, int intervalMinutes, String recipient) {
         if (intervalMinutes < CommandParser.MIN_INTERVAL_MINUTES
                 || intervalMinutes > CommandParser.MAX_INTERVAL_MINUTES) {
             return;
         }
+        String sanitizedRecipient = PhoneNumberUtils.sanitizeForSms(recipient);
+        if (!PhoneNumberUtils.isValidMasterNumber(sanitizedRecipient)) {
+            Log.w(TrackerConfig.LOG_TAG, "Cannot schedule periodic tracking: invalid recipient.");
+            return;
+        }
+
         Context appContext = context.getApplicationContext();
         AlarmManager alarmManager = (AlarmManager) appContext.getSystemService(Context.ALARM_SERVICE);
         if (alarmManager == null) {
@@ -36,7 +45,8 @@ public final class AlarmScheduler {
         alarmManager.cancel(pi);
         alarmManager.setRepeating(AlarmManager.RTC_WAKEUP, firstTriggerAtMs, intervalMs, pi);
 
-        TrackerConfig.setPeriodicSchedule(appContext, intervalMinutes, firstTriggerAtMs);
+        TrackerConfig.setPeriodicSchedule(
+                appContext, intervalMinutes, firstTriggerAtMs, sanitizedRecipient);
         Log.i(TrackerConfig.LOG_TAG,
                 "Scheduled periodic RTC_WAKEUP alarm every " + intervalMinutes + " min.");
     }
@@ -50,7 +60,7 @@ public final class AlarmScheduler {
         }
         pi.cancel();
 
-        TrackerConfig.setPeriodicSchedule(appContext, 0, 0L);
+        TrackerConfig.setPeriodicSchedule(appContext, 0, 0L, "");
         Log.i(TrackerConfig.LOG_TAG, "Cancelled periodic tracking alarm.");
     }
 
@@ -60,10 +70,20 @@ public final class AlarmScheduler {
             return;
         }
         int savedInterval = TrackerConfig.getPeriodicIntervalMinutes(appContext);
-        if (savedInterval >= CommandParser.MIN_INTERVAL_MINUTES
-                && savedInterval <= CommandParser.MAX_INTERVAL_MINUTES) {
-            schedulePeriodic(appContext, savedInterval);
+        if (savedInterval < CommandParser.MIN_INTERVAL_MINUTES
+                || savedInterval > CommandParser.MAX_INTERVAL_MINUTES) {
+            if (savedInterval != 0) {
+                cancelPeriodic(appContext);
+            }
+            return;
         }
+        String recipient = TrackerConfig.getPeriodicRecipient(appContext);
+        List<String> authorized = TrackerConfig.getAuthorizedNumbers(appContext);
+        if (!PhoneNumberUtils.isAuthorizedAny(authorized, recipient)) {
+            cancelPeriodic(appContext);
+            return;
+        }
+        schedulePeriodic(appContext, savedInterval, recipient);
     }
 
     private static PendingIntent buildAlarmPendingIntent(Context appContext) {

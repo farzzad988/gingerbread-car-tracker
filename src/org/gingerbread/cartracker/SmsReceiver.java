@@ -7,11 +7,15 @@ import android.os.Bundle;
 import android.telephony.SmsMessage;
 import android.util.Log;
 
+import java.util.List;
+
 /**
  * High-priority (2147483647) SMS BroadcastReceiver optimized for Android 2.3.
- * Validates the sender against the configured Authorized Master Phone Number (last 10 digits).
- * When a recognized command (g0, g1..g1440, stop, off) arrives from the authorized number,
- * calls abortBroadcast() so the SMS never enters the stock Messaging inbox.
+ * Authorizes any sender matching the last 10 digits of any saved authorized number.
+ * Recognized commands call abortBroadcast() so they never enter the stock Messaging inbox:
+ * - g1           : one-shot GPS fix to sender (does NOT start or stop periodic tracking)
+ * - g2..g1440    : immediate GPS fix to sender AND schedule periodic tracking every N min to sender
+ * - g0           : stop periodic tracking and reply "Auto tracking stopped" to sender (no GPS fix)
  */
 public class SmsReceiver extends BroadcastReceiver {
 
@@ -26,8 +30,8 @@ public class SmsReceiver extends BroadcastReceiver {
             return;
         }
 
-        String masterNumber = TrackerConfig.getMasterNumber(context);
-        if (!PhoneNumberUtils.isValidMasterNumber(masterNumber)) {
+        List<String> authorizedNumbers = TrackerConfig.getAuthorizedNumbers(context);
+        if (authorizedNumbers.isEmpty()) {
             return;
         }
 
@@ -61,7 +65,12 @@ public class SmsReceiver extends BroadcastReceiver {
             }
         }
 
-        if (sender == null || !PhoneNumberUtils.isAuthorizedMatch(masterNumber, sender)) {
+        if (sender == null) {
+            return;
+        }
+
+        String matchedSaved = PhoneNumberUtils.findMatchingAuthorizedNumber(authorizedNumbers, sender);
+        if (matchedSaved == null) {
             // Unauthorized sender: ignore completely and let normal SMS delivery continue.
             return;
         }
@@ -69,7 +78,7 @@ public class SmsReceiver extends BroadcastReceiver {
         String fullBody = bodyBuilder.toString();
         CommandParser.ParsedCommand command = CommandParser.parse(fullBody);
         if (!command.isRecognized()) {
-            // Non-command SMS from owner: allow normal inbox delivery.
+            // Non-command SMS from authorized user: allow normal inbox delivery.
             return;
         }
 
@@ -80,24 +89,25 @@ public class SmsReceiver extends BroadcastReceiver {
             Log.w(TrackerConfig.LOG_TAG, "abortBroadcast() failed: " + e.getMessage());
         }
 
+        String replyDestination = PhoneNumberUtils.resolveReplyDestination(sender, matchedSaved);
+
         if (command.type == CommandParser.TYPE_SINGLE_FIX) {
-            Log.i(TrackerConfig.LOG_TAG, "Authorized SMS command: g0 (single fix + stop periodic)");
-            AlarmScheduler.cancelPeriodic(context);
-            TrackerMonitorService.syncState(context);
-            LocationFixService.requestFix(context, true, "SMS g0");
+            Log.i(TrackerConfig.LOG_TAG,
+                    "Authorized SMS command: g1 (one-shot fix; periodic schedule unchanged)");
+            LocationFixService.requestFix(context, true, replyDestination, "SMS g1");
         } else if (command.type == CommandParser.TYPE_PERIODIC) {
             int minutes = command.intervalMinutes;
             Log.i(TrackerConfig.LOG_TAG,
                     "Authorized SMS command: g" + minutes + " (immediate fix + periodic)");
-            AlarmScheduler.schedulePeriodic(context, minutes);
+            AlarmScheduler.schedulePeriodic(context, minutes, replyDestination);
             TrackerMonitorService.syncState(context);
-            LocationFixService.requestFix(context, true, "SMS g" + minutes);
+            LocationFixService.requestFix(context, true, replyDestination, "SMS g" + minutes);
         } else if (command.type == CommandParser.TYPE_STOP) {
-            Log.i(TrackerConfig.LOG_TAG, "Authorized SMS command: stop/off");
+            Log.i(TrackerConfig.LOG_TAG, "Authorized SMS command: g0 (stop auto tracking)");
             AlarmScheduler.cancelPeriodic(context);
             TrackerMonitorService.syncState(context);
-            TrackerConfig.setLastStatusMessage(context, "Tracking stopped via SMS");
-            SmsSender.sendSms(masterNumber, SmsFormatter.formatStopConfirmation());
+            TrackerConfig.setLastStatusMessage(context, "Auto tracking stopped via SMS (g0)");
+            SmsSender.sendSms(replyDestination, SmsFormatter.formatStopConfirmation());
         }
     }
 }

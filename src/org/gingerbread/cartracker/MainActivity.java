@@ -6,20 +6,24 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.Bundle;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 
 /**
  * Simple Android 2.3 (API 9-10) configuration and live status Activity.
- * Uses classic View widgets only (zero AndroidX, Support Library, or API 11+ APIs).
+ * Supports unlimited authorized phone numbers via an Add input and a vertical
+ * LinearLayout inside the root ScrollView (never nesting a ListView in ScrollView).
  */
 public class MainActivity extends Activity {
 
@@ -29,7 +33,10 @@ public class MainActivity extends Activity {
     private TextView mTvLastFix;
     private TextView mTvLastSmsPreview;
 
-    private EditText mEtMasterNumber;
+    private EditText mEtNewNumber;
+    private Button mBtnAddNumber;
+    private LinearLayout mLlAuthorizedNumbers;
+
     private CheckBox mCbEnableTracker;
     private CheckBox mCbEnableMissedCall;
     private CheckBox mCbEnableLowBattery;
@@ -50,6 +57,7 @@ public class MainActivity extends Activity {
     private final BroadcastReceiver mStatusReceiver = new BroadcastReceiver() {
         public void onReceive(Context context, Intent intent) {
             refreshStatusDisplay();
+            refreshAuthorizedNumbersList();
         }
     };
 
@@ -63,7 +71,10 @@ public class MainActivity extends Activity {
         mTvLastFix = (TextView) findViewById(R.id.tvLastFix);
         mTvLastSmsPreview = (TextView) findViewById(R.id.tvLastSmsPreview);
 
-        mEtMasterNumber = (EditText) findViewById(R.id.etMasterNumber);
+        mEtNewNumber = (EditText) findViewById(R.id.etNewNumber);
+        mBtnAddNumber = (Button) findViewById(R.id.btnAddNumber);
+        mLlAuthorizedNumbers = (LinearLayout) findViewById(R.id.llAuthorizedNumbers);
+
         mCbEnableTracker = (CheckBox) findViewById(R.id.cbEnableTracker);
         mCbEnableMissedCall = (CheckBox) findViewById(R.id.cbEnableMissedCall);
         mCbEnableLowBattery = (CheckBox) findViewById(R.id.cbEnableLowBattery);
@@ -76,6 +87,12 @@ public class MainActivity extends Activity {
 
         loadConfigIntoInputs();
 
+        mBtnAddNumber.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                onAddNumberClicked();
+            }
+        });
+
         mBtnSaveSettings.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 onSaveClicked();
@@ -87,7 +104,7 @@ public class MainActivity extends Activity {
                 Toast.makeText(MainActivity.this,
                         "Testing GPS fix locally (no SMS will be sent)...",
                         Toast.LENGTH_SHORT).show();
-                LocationFixService.requestFix(MainActivity.this, false, "TEST");
+                LocationFixService.requestFix(MainActivity.this, false, null, "TEST");
                 refreshStatusDisplay();
             }
         });
@@ -97,9 +114,9 @@ public class MainActivity extends Activity {
                 AlarmScheduler.cancelPeriodic(MainActivity.this);
                 TrackerMonitorService.syncState(MainActivity.this);
                 TrackerConfig.setLastStatusMessage(
-                        MainActivity.this, "Periodic tracking stopped locally");
+                        MainActivity.this, "Auto tracking stopped locally");
                 Toast.makeText(MainActivity.this,
-                        "Periodic tracking stopped.",
+                        "Auto tracking stopped.",
                         Toast.LENGTH_SHORT).show();
                 refreshStatusDisplay();
             }
@@ -117,6 +134,7 @@ public class MainActivity extends Activity {
             registerReceiver(mStatusReceiver, new IntentFilter(TrackerConfig.ACTION_STATUS_UPDATED));
             mStatusReceiverRegistered = true;
         }
+        refreshAuthorizedNumbersList();
         refreshStatusDisplay();
     }
 
@@ -133,23 +151,150 @@ public class MainActivity extends Activity {
     }
 
     private void loadConfigIntoInputs() {
-        mEtMasterNumber.setText(TrackerConfig.getMasterNumber(this));
         mCbEnableTracker.setChecked(TrackerConfig.isTrackerEnabled(this));
         mCbEnableMissedCall.setChecked(TrackerConfig.isMissedCallEnabled(this));
         mCbEnableLowBattery.setChecked(TrackerConfig.isLowBatteryEnabled(this));
         mEtLowBatteryThreshold.setText(String.valueOf(TrackerConfig.getLowBatteryThreshold(this)));
         mEtGpsTimeout.setText(String.valueOf(TrackerConfig.getGpsTimeoutSeconds(this)));
+        refreshAuthorizedNumbersList();
+    }
+
+    private void onAddNumberClicked() {
+        String raw = mEtNewNumber.getText().toString().trim();
+        if (!PhoneNumberUtils.isValidMasterNumber(raw)) {
+            Toast.makeText(this,
+                    "Enter a valid phone number (at least 7 digits).",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        List<String> existing = TrackerConfig.getAuthorizedNumbers(this);
+        if (PhoneNumberUtils.containsEquivalentNumber(existing, raw)) {
+            Toast.makeText(this,
+                    "That phone number is already in the authorized list.",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (TrackerConfig.addAuthorizedNumber(this, raw)) {
+            mEtNewNumber.setText("");
+            refreshAuthorizedNumbersList();
+            refreshStatusDisplay();
+            Toast.makeText(this, "Authorized number added.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void onRemoveNumberClicked(String number) {
+        String activePeriodicRecipient = TrackerConfig.getPeriodicRecipient(this);
+        int activeInterval = TrackerConfig.getPeriodicIntervalMinutes(this);
+
+        if (!TrackerConfig.removeAuthorizedNumber(this, number)) {
+            return;
+        }
+
+        // Security: never keep sending periodic updates to a removed number.
+        if (activeInterval > 0 && PhoneNumberUtils.isAuthorizedMatch(activePeriodicRecipient, number)) {
+            AlarmScheduler.cancelPeriodic(this);
+        }
+
+        if (!TrackerConfig.hasAuthorizedNumbers(this) && TrackerConfig.isTrackerEnabled(this)) {
+            AlarmScheduler.cancelPeriodic(this);
+            TrackerConfig.setTrackerEnabled(this, false);
+            TrackerMonitorService.syncState(this);
+            mCbEnableTracker.setChecked(false);
+            TrackerConfig.setLastStatusMessage(this, "Tracker disabled (no authorized numbers)");
+            Toast.makeText(this,
+                    "Removed last number. Tracker disabled.",
+                    Toast.LENGTH_LONG).show();
+        } else {
+            TrackerMonitorService.syncState(this);
+            Toast.makeText(this, "Removed " + number, Toast.LENGTH_SHORT).show();
+        }
+
+        refreshAuthorizedNumbersList();
+        refreshStatusDisplay();
+    }
+
+    private void refreshAuthorizedNumbersList() {
+        mLlAuthorizedNumbers.removeAllViews();
+        List<String> numbers = TrackerConfig.getAuthorizedNumbers(this);
+
+        if (numbers.isEmpty()) {
+            TextView emptyView = new TextView(this);
+            emptyView.setText(R.string.empty_authorized_numbers);
+            emptyView.setTextSize(12.0f);
+            emptyView.setTextColor(0xFF999999);
+            int pad = dpToPx(6);
+            emptyView.setPadding(pad, pad, pad, pad);
+            mLlAuthorizedNumbers.addView(emptyView);
+            return;
+        }
+
+        int padH = dpToPx(8);
+        int padV = dpToPx(4);
+        int rowGap = dpToPx(4);
+        int count = numbers.size();
+
+        for (int i = 0; i < count; i++) {
+            final String number = numbers.get(i);
+
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setBackgroundColor(0xFF1E1E1E);
+            row.setPadding(padH, padV, padH, padV);
+
+            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.FILL_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            if (i > 0) {
+                rowParams.topMargin = rowGap;
+            }
+            row.setLayoutParams(rowParams);
+
+            TextView tvNum = new TextView(this);
+            tvNum.setText(number);
+            tvNum.setTextSize(14.0f);
+            tvNum.setTextColor(0xFFFFFFFF);
+            LinearLayout.LayoutParams tvParams = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.0f);
+            tvNum.setLayoutParams(tvParams);
+
+            Button btnRemove = new Button(this);
+            btnRemove.setText(R.string.button_remove);
+            btnRemove.setTextSize(12.0f);
+            btnRemove.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) {
+                    onRemoveNumberClicked(number);
+                }
+            });
+
+            row.addView(tvNum);
+            row.addView(btnRemove);
+            mLlAuthorizedNumbers.addView(row);
+        }
     }
 
     private void onSaveClicked() {
-        String masterNumber = mEtMasterNumber.getText().toString().trim();
+        // If the user typed a valid number into the input box and forgot to tap Add, add it now.
+        String pendingRaw = mEtNewNumber.getText().toString().trim();
+        if (pendingRaw.length() > 0) {
+            if (!PhoneNumberUtils.isValidMasterNumber(pendingRaw)) {
+                Toast.makeText(this,
+                        "Pending phone number is invalid (need at least 7 digits).",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            if (TrackerConfig.addAuthorizedNumber(this, pendingRaw)) {
+                mEtNewNumber.setText("");
+            }
+        }
+
         boolean enableTracker = mCbEnableTracker.isChecked();
         boolean enableMissedCall = mCbEnableMissedCall.isChecked();
         boolean enableLowBattery = mCbEnableLowBattery.isChecked();
 
-        if (enableTracker && !PhoneNumberUtils.isValidMasterNumber(masterNumber)) {
+        if (enableTracker && !TrackerConfig.hasAuthorizedNumbers(this)) {
             Toast.makeText(this,
-                    "Enter a valid Authorized Master Phone Number (at least 7 digits) before enabling.",
+                    "Add at least one Authorized Phone Number before enabling the tracker.",
                     Toast.LENGTH_LONG).show();
             return;
         }
@@ -182,7 +327,6 @@ public class MainActivity extends Activity {
 
         TrackerConfig.saveSettings(
                 this,
-                masterNumber,
                 enableTracker,
                 enableMissedCall,
                 enableLowBattery,
@@ -207,23 +351,28 @@ public class MainActivity extends Activity {
     private void refreshStatusDisplay() {
         boolean enabled = TrackerConfig.isTrackerEnabled(this);
         boolean monitorRunning = TrackerMonitorService.isRunning();
+        int numCount = TrackerConfig.getAuthorizedNumbers(this).size();
+        String countSuffix = " | " + numCount + (numCount == 1 ? " number" : " numbers");
+
         if (enabled) {
-            mTvServiceState.setText(monitorRunning
+            mTvServiceState.setText((monitorRunning
                     ? "Service: ENABLED (Monitor Running)"
-                    : "Service: ENABLED (Starting Monitor...)");
+                    : "Service: ENABLED (Starting Monitor...)") + countSuffix);
             mTvServiceState.setTextColor(0xFF66FF66);
         } else {
-            mTvServiceState.setText("Service: DISABLED (Stopped)");
+            mTvServiceState.setText("Service: DISABLED (Stopped)" + countSuffix);
             mTvServiceState.setTextColor(0xFFFF8888);
         }
 
         int intervalMin = TrackerConfig.getPeriodicIntervalMinutes(this);
-        if (intervalMin > 0 && enabled) {
+        if (intervalMin >= CommandParser.MIN_INTERVAL_MINUTES && enabled) {
             long nextMs = TrackerConfig.getNextAlarmTimeMs(this);
+            String recipient = TrackerConfig.getPeriodicRecipient(this);
+            String targetText = recipient.length() > 0 ? (" -> " + recipient) : "";
             String nextText = nextMs > 0L
                     ? " (next: " + mTimeFormat.format(new Date(nextMs)) + ")"
                     : "";
-            mTvPeriodicState.setText("Periodic: Every " + intervalMin + " min" + nextText);
+            mTvPeriodicState.setText("Periodic: Every " + intervalMin + " min" + targetText + nextText);
             mBtnStopPeriodic.setEnabled(true);
         } else {
             mTvPeriodicState.setText("Periodic: Inactive (On-Demand)");
@@ -257,6 +406,11 @@ public class MainActivity extends Activity {
             mTvLastFix.setText("Last Fix: None yet");
             mTvLastSmsPreview.setVisibility(View.GONE);
         }
+    }
+
+    private int dpToPx(int dp) {
+        float density = getResources().getDisplayMetrics().density;
+        return (int) (dp * density + 0.5f);
     }
 
     private static int parseIntOrDefault(String text, int fallback) {

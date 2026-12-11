@@ -12,11 +12,14 @@ import android.location.LocationManager;
 import android.os.IBinder;
 import android.util.Log;
 
+import java.util.List;
+
 /**
  * Ultra-lightweight persistent monitor service (zero GPS, zero WakeLock) that stays alive
  * while the tracker is enabled so Android 2.3 delivers dynamic ACTION_BATTERY_CHANGED broadcasts
  * for low-battery alerting without being killed by the Low Memory Killer.
  *
+ * Sends low-battery alerts to ALL saved authorized phone numbers.
  * Uses Android 2.3 (API 9-10) Notification.setLatestEventInfo() instead of API 11+ Notification.Builder.
  */
 public class TrackerMonitorService extends Service {
@@ -105,7 +108,7 @@ public class TrackerMonitorService extends Service {
     private void updateForegroundNotification() {
         int intervalMin = TrackerConfig.getPeriodicIntervalMinutes(this);
         String subtitle;
-        if (intervalMin > 0) {
+        if (intervalMin >= CommandParser.MIN_INTERVAL_MINUTES) {
             subtitle = "Active - Periodic every " + intervalMin + " min";
         } else {
             subtitle = "Active - On-Demand (GPS idle)";
@@ -147,8 +150,8 @@ public class TrackerMonitorService extends Service {
         }
 
         if (eval.shouldSendAlert) {
-            String masterNumber = TrackerConfig.getMasterNumber(this);
-            if (!PhoneNumberUtils.isValidMasterNumber(masterNumber)) {
+            List<String> authorizedNumbers = TrackerConfig.getAuthorizedNumbers(this);
+            if (authorizedNumbers.isEmpty()) {
                 return;
             }
 
@@ -172,11 +175,20 @@ public class TrackerMonitorService extends Service {
 
             String alertMsg = SmsFormatter.formatLowBatteryAlert(
                     state.percent, state.isCharging, hasCached, cachedLat, cachedLng);
-            boolean sent = SmsSender.sendSms(masterNumber, alertMsg);
+
+            int sentCount = 0;
+            int total = authorizedNumbers.size();
+            for (int i = 0; i < total; i++) {
+                if (SmsSender.sendSms(authorizedNumbers.get(i), alertMsg)) {
+                    sentCount++;
+                }
+            }
+
             Log.w(TrackerConfig.LOG_TAG,
-                    "Low battery (" + state.percent + "% unplugged); alert sent=" + sent);
+                    "Low battery (" + state.percent + "% unplugged); alerts sent="
+                            + sentCount + "/" + total);
             TrackerConfig.setLastStatusMessage(
-                    this, "Low-battery alert " + (sent ? "sent" : "failed")
+                    this, "Low-battery alert sent " + sentCount + "/" + total
                             + " (" + state.percent + "%)");
         }
     }

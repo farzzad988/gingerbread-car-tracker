@@ -7,10 +7,12 @@ import android.os.SystemClock;
 import android.telephony.TelephonyManager;
 import android.util.Log;
 
+import java.util.List;
+
 /**
- * Listens for android.intent.action.PHONE_STATE RINGING events from the Authorized Master Number.
- * Triggers a single location SMS reply with a 60-second cooldown to prevent duplicate bursts.
- * Never answers or modifies the call state.
+ * Listens for android.intent.action.PHONE_STATE RINGING events from any Authorized Number.
+ * Triggers a single location SMS reply directly to the calling authorized number with a
+ * 60-second cooldown to prevent duplicate bursts. Never answers or modifies the call state.
  */
 public class CallReceiver extends BroadcastReceiver {
 
@@ -32,8 +34,10 @@ public class CallReceiver extends BroadcastReceiver {
         }
 
         String incomingNumber = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER);
-        String masterNumber = TrackerConfig.getMasterNumber(context);
-        if (!PhoneNumberUtils.isAuthorizedMatch(masterNumber, incomingNumber)) {
+        List<String> authorizedNumbers = TrackerConfig.getAuthorizedNumbers(context);
+        String matchedSaved = PhoneNumberUtils.findMatchingAuthorizedNumber(
+                authorizedNumbers, incomingNumber);
+        if (matchedSaved == null) {
             return;
         }
 
@@ -52,7 +56,9 @@ public class CallReceiver extends BroadcastReceiver {
         sLastTriggerElapsedMs = nowElapsed;
         TrackerConfig.setLastCallTriggerTimeMs(context, nowWall);
 
+        String replyDestination = PhoneNumberUtils.resolveReplyDestination(
+                incomingNumber, matchedSaved);
         Log.i(TrackerConfig.LOG_TAG, "Authorized incoming ring detected; triggering single GPS fix.");
-        LocationFixService.requestFix(context, true, "CALL");
+        LocationFixService.requestFix(context, true, replyDestination, "CALL");
     }
 }

@@ -5,10 +5,12 @@ import android.content.Context;
 import android.content.Intent;
 import android.util.Log;
 
+import java.util.List;
+
 /**
  * Receives exact AlarmManager.RTC_WAKEUP broadcasts for periodic GPS tracking.
- * Acquires the WakeLock before starting LocationFixService so the CPU stays awake
- * across the receiver-to-service handoff.
+ * Routes scheduled fixes to the persisted active periodic recipient (verifying it is still
+ * authorized) and acquires the WakeLock before starting LocationFixService.
  */
 public class AlarmReceiver extends BroadcastReceiver {
 
@@ -25,11 +27,21 @@ public class AlarmReceiver extends BroadcastReceiver {
             return;
         }
 
+        String recipient = TrackerConfig.getPeriodicRecipient(context);
+        List<String> authorizedNumbers = TrackerConfig.getAuthorizedNumbers(context);
+        if (!PhoneNumberUtils.isAuthorizedAny(authorizedNumbers, recipient)) {
+            Log.w(TrackerConfig.LOG_TAG,
+                    "Periodic recipient is no longer authorized; cancelling periodic schedule.");
+            AlarmScheduler.cancelPeriodic(context);
+            TrackerMonitorService.syncState(context);
+            return;
+        }
+
         long nextTriggerMs = System.currentTimeMillis() + (intervalMin * 60000L);
-        TrackerConfig.setPeriodicSchedule(context, intervalMin, nextTriggerMs);
+        TrackerConfig.setPeriodicSchedule(context, intervalMin, nextTriggerMs, recipient);
 
         Log.i(TrackerConfig.LOG_TAG,
                 "Periodic RTC_WAKEUP alarm fired (interval=" + intervalMin + "m).");
-        LocationFixService.requestFix(context, true, "PERIODIC " + intervalMin + "m");
+        LocationFixService.requestFix(context, true, recipient, "PERIODIC " + intervalMin + "m");
     }
 }

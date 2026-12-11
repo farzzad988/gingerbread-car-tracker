@@ -4,10 +4,13 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 
+import java.util.List;
+
 /**
- * Persistent SharedPreferences store for all tracker settings and live status fields.
- * Uses synchronous commit() writes so configuration and periodic schedules survive
- * sudden vehicle power loss on Android 2.3.
+ * Persistent SharedPreferences store for all tracker settings, unlimited authorized numbers,
+ * active periodic recipient, and live status fields.
+ * Uses synchronous commit() writes (and newline-delimited strings instead of API 11+ StringSet)
+ * for full Android 2.3 Dalvik compatibility and power-loss durability.
  */
 public final class TrackerConfig {
 
@@ -19,13 +22,18 @@ public final class TrackerConfig {
 
     private static final String PREFS_NAME = "gingerbread_car_tracker_prefs";
 
-    private static final String KEY_MASTER_NUMBER = "master_number";
+    /** Legacy v1.0.0 single-number key (auto-migrated to KEY_AUTHORIZED_NUMBERS). */
+    private static final String KEY_LEGACY_MASTER_NUMBER = "master_number";
+    /** Newline-delimited list of authorized phone numbers (API 9-10 compatible). */
+    private static final String KEY_AUTHORIZED_NUMBERS = "authorized_numbers";
+
     private static final String KEY_TRACKER_ENABLED = "tracker_enabled";
     private static final String KEY_MISSED_CALL_ENABLED = "missed_call_enabled";
     private static final String KEY_LOW_BATTERY_ENABLED = "low_battery_enabled";
     private static final String KEY_LOW_BATTERY_THRESHOLD = "low_battery_threshold";
     private static final String KEY_GPS_TIMEOUT_SECONDS = "gps_timeout_seconds";
     private static final String KEY_PERIODIC_INTERVAL_MIN = "periodic_interval_minutes";
+    private static final String KEY_PERIODIC_RECIPIENT = "periodic_recipient";
     private static final String KEY_NEXT_ALARM_MS = "next_alarm_time_ms";
     private static final String KEY_LOW_BATTERY_ALERT_SENT = "low_battery_alert_sent";
     private static final String KEY_LAST_CALL_TRIGGER_MS = "last_call_trigger_ms";
@@ -54,12 +62,85 @@ public final class TrackerConfig {
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
     }
 
-    public static String getMasterNumber(Context context) {
-        return prefs(context).getString(KEY_MASTER_NUMBER, "");
+    /**
+     * Returns all saved authorized phone numbers, automatically migrating any v1.0.0
+     * single master_number preference on first read.
+     */
+    public static synchronized List<String> getAuthorizedNumbers(Context context) {
+        SharedPreferences p = prefs(context);
+        boolean hasListKey = p.contains(KEY_AUTHORIZED_NUMBERS);
+        String serialized = p.getString(KEY_AUTHORIZED_NUMBERS, "");
+        String legacy = p.getString(KEY_LEGACY_MASTER_NUMBER, "");
+
+        List<String> numbers = PhoneNumberUtils.migrateOrDeserializeNumbers(
+                hasListKey, serialized, legacy);
+
+        if (!hasListKey) {
+            SharedPreferences.Editor editor = p.edit();
+            editor.putString(KEY_AUTHORIZED_NUMBERS, PhoneNumberUtils.serializeNumberList(numbers));
+            editor.remove(KEY_LEGACY_MASTER_NUMBER);
+            editor.commit();
+        }
+        return numbers;
+    }
+
+    public static boolean hasAuthorizedNumbers(Context context) {
+        return !getAuthorizedNumbers(context).isEmpty();
+    }
+
+    /**
+     * Adds an authorized number if valid and not already present (by last-10-digits comparison).
+     * Returns true if the number was added.
+     */
+    public static synchronized boolean addAuthorizedNumber(Context context, String rawNumber) {
+        String sanitized = PhoneNumberUtils.sanitizeForSms(rawNumber);
+        if (!PhoneNumberUtils.isValidMasterNumber(sanitized)) {
+            return false;
+        }
+        List<String> numbers = getAuthorizedNumbers(context);
+        if (PhoneNumberUtils.containsEquivalentNumber(numbers, sanitized)) {
+            return false;
+        }
+        numbers.add(sanitized);
+        SharedPreferences.Editor editor = prefs(context).edit();
+        editor.putString(KEY_AUTHORIZED_NUMBERS, PhoneNumberUtils.serializeNumberList(numbers));
+        editor.remove(KEY_LEGACY_MASTER_NUMBER);
+        editor.commit();
+        notifyStatusUpdated(context);
+        return true;
+    }
+
+    /**
+     * Removes an authorized number from the saved list.
+     * Returns true if an entry was removed.
+     */
+    public static synchronized boolean removeAuthorizedNumber(Context context, String numberToRemove) {
+        List<String> numbers = getAuthorizedNumbers(context);
+        boolean removed = false;
+        for (int i = numbers.size() - 1; i >= 0; i--) {
+            String item = numbers.get(i);
+            if (item.equals(numberToRemove) || PhoneNumberUtils.isAuthorizedMatch(item, numberToRemove)) {
+                numbers.remove(i);
+                removed = true;
+            }
+        }
+        if (removed) {
+            SharedPreferences.Editor editor = prefs(context).edit();
+            editor.putString(KEY_AUTHORIZED_NUMBERS, PhoneNumberUtils.serializeNumberList(numbers));
+            editor.remove(KEY_LEGACY_MASTER_NUMBER);
+            editor.commit();
+            notifyStatusUpdated(context);
+        }
+        return removed;
     }
 
     public static boolean isTrackerEnabled(Context context) {
         return prefs(context).getBoolean(KEY_TRACKER_ENABLED, false);
+    }
+
+    public static void setTrackerEnabled(Context context, boolean enabled) {
+        prefs(context).edit().putBoolean(KEY_TRACKER_ENABLED, enabled).commit();
+        notifyStatusUpdated(context);
     }
 
     public static boolean isMissedCallEnabled(Context context) {
@@ -82,14 +163,12 @@ public final class TrackerConfig {
 
     public static void saveSettings(
             Context context,
-            String masterNumber,
             boolean trackerEnabled,
             boolean missedCallEnabled,
             boolean lowBatteryEnabled,
             int lowBatteryThreshold,
             int gpsTimeoutSeconds) {
         SharedPreferences.Editor editor = prefs(context).edit();
-        editor.putString(KEY_MASTER_NUMBER, masterNumber == null ? "" : masterNumber.trim());
         editor.putBoolean(KEY_TRACKER_ENABLED, trackerEnabled);
         editor.putBoolean(KEY_MISSED_CALL_ENABLED, missedCallEnabled);
         editor.putBoolean(KEY_LOW_BATTERY_ENABLED, lowBatteryEnabled);
@@ -105,14 +184,33 @@ public final class TrackerConfig {
         return prefs(context).getInt(KEY_PERIODIC_INTERVAL_MIN, 0);
     }
 
+    public static String getPeriodicRecipient(Context context) {
+        String recipient = prefs(context).getString(KEY_PERIODIC_RECIPIENT, "");
+        if (PhoneNumberUtils.isValidMasterNumber(recipient)) {
+            return recipient;
+        }
+        // Fallback for upgrades from v1.0.0 where periodic tracking was active without a stored recipient.
+        List<String> numbers = getAuthorizedNumbers(context);
+        if (!numbers.isEmpty()) {
+            return numbers.get(0);
+        }
+        return "";
+    }
+
     public static long getNextAlarmTimeMs(Context context) {
         return prefs(context).getLong(KEY_NEXT_ALARM_MS, 0L);
     }
 
-    public static void setPeriodicSchedule(Context context, int intervalMinutes, long nextAlarmMs) {
+    public static void setPeriodicSchedule(
+            Context context, int intervalMinutes, long nextAlarmMs, String recipient) {
         SharedPreferences.Editor editor = prefs(context).edit();
         editor.putInt(KEY_PERIODIC_INTERVAL_MIN, intervalMinutes);
         editor.putLong(KEY_NEXT_ALARM_MS, nextAlarmMs);
+        if (intervalMinutes <= 0) {
+            editor.remove(KEY_PERIODIC_RECIPIENT);
+        } else {
+            editor.putString(KEY_PERIODIC_RECIPIENT, PhoneNumberUtils.sanitizeForSms(recipient));
+        }
         editor.commit();
         notifyStatusUpdated(context);
     }

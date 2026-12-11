@@ -98,6 +98,59 @@
             android:layout_marginTop="4dp"
             android:layout_marginBottom="10dp" />
 
+        <!-- Authorized Phone Numbers Section (LinearLayout inside ScrollView, no nested ListView) -->
+        <TextView
+            android:layout_width="fill_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/section_authorized_numbers"
+            android:textSize="16sp"
+            android:textStyle="bold"
+            android:paddingBottom="4dp" />
+
+        <LinearLayout
+            android:layout_width="fill_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <EditText
+                android:id="@+id/etNewNumber"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:hint="@string/hint_new_number"
+                android:inputType="phone"
+                android:singleLine="true" />
+
+            <Button
+                android:id="@+id/btnAddNumber"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginLeft="6dp"
+                android:text="@string/button_add" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="fill_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/note_authorized_numbers"
+            android:textSize="11sp"
+            android:textColor="#FFAAAAAA"
+            android:paddingBottom="6dp" />
+
+        <LinearLayout
+            android:id="@+id/llAuthorizedNumbers"
+            android:layout_width="fill_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingBottom="8dp" />
+
+        <View
+            android:layout_width="fill_parent"
+            android:layout_height="1dp"
+            android:background="#FF444444"
+            android:layout_marginTop="4dp"
+            android:layout_marginBottom="10dp" />
+
         <!-- Configuration Section -->
         <TextView
             android:layout_width="fill_parent"
@@ -106,28 +159,6 @@
             android:textSize="16sp"
             android:textStyle="bold"
             android:paddingBottom="4dp" />
-
-        <TextView
-            android:layout_width="fill_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/label_master_number"
-            android:textSize="13sp" />
-
-        <EditText
-            android:id="@+id/etMasterNumber"
-            android:layout_width="fill_parent"
-            android:layout_height="wrap_content"
-            android:hint="@string/hint_master_number"
-            android:inputType="phone"
-            android:singleLine="true" />
-
-        <TextView
-            android:layout_width="fill_parent"
-            android:layout_height="wrap_content"
-            android:text="@string/note_master_number"
-            android:textSize="11sp"
-            android:textColor="#FFAAAAAA"
-            android:paddingBottom="8dp" />
 
         <CheckBox
             android:id="@+id/cbEnableTracker"
