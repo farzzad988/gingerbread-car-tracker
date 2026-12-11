@@ -1,0 +1,41 @@
+# Build outputs
+build/
+dist/
+out/
+gen/
+bin/
+*.apk
+*.ap_
+*.dex
+*.class
+*.jar
+
+# Keystores, certificates, and signing secrets (NEVER commit!)
+keystore/
+keystores/
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pk8
+*.pem
+*.key
+*.crt
+*.cer
+signing.properties
+keystore.properties
+
+# Local configuration and environment files
+local.properties
+.env
+.env.*
+*.local
+
+# IDE and OS files
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+*~
+*.swp

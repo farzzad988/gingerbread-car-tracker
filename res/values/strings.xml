@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Gingerbread Car Tracker</string>
+    <string name="section_status">Tracker Status</string>
+    <string name="section_config">Configuration</string>
+    <string name="section_commands">Authorized SMS Commands</string>
+
+    <string name="label_master_number">Authorized Master Phone Number</string>
+    <string name="hint_master_number">e.g. +15550001234 or 09120001234</string>
+    <string name="note_master_number">Matched using the last 10 digits. Never stored in source code.</string>
+
+    <string name="checkbox_enable_tracker">Enable Tracker Service</string>
+    <string name="checkbox_enable_missed_call">Enable Missed-Call Trigger (60s cooldown)</string>
+    <string name="checkbox_enable_low_battery">Enable Low-Battery Alert (resets above 25%)</string>
+
+    <string name="label_low_battery_threshold">Low-Battery Alert Threshold (%)</string>
+    <string name="label_gps_timeout">GPS Fix Timeout (seconds)</string>
+
+    <string name="button_save">Save Settings</string>
+    <string name="button_test_gps">Test GPS Fix (Local Only)</string>
+    <string name="button_stop_periodic">Stop Periodic</string>
+
+    <string name="commands_help">g0 : Stop periodic timer and reply with one fix\ng5..g1440 : Reply now and track every N minutes\nstop / off : Stop periodic tracking\nRing/Missed Call : Reply with one fix (60s cooldown)</string>
+
+    <string name="notif_title">Gingerbread Car Tracker</string>
+    <string name="notif_ticker">Car Tracker Active</string>
+</resources>
